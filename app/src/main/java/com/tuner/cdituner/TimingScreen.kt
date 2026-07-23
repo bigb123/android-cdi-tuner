@@ -37,11 +37,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
 import com.tuner.cdituner.ui.theme.LocalGaugeColors
 import com.tuner.cdituner.ui.theme.LocalGraphColors
 import kotlinx.coroutines.launch
@@ -83,6 +85,7 @@ private data class ChartDimensions(
  * @param onPointClick Callback when a timing point is clicked (index, point)
  * @param onPointDrag Callback when a timing point is dragged to new values (index, newRpm, newTimingRaw)
  * @param onLockWithChanges Callback when the chart is locked AND there are pending changes to save (full map for saving to CDI)
+ * @param onApplyLoadedMap Callback when the user wants to apply a previously-saved map to the CDI
  */
 @Composable
 fun TimingScreen(
@@ -93,9 +96,16 @@ fun TimingScreen(
   onPointClick: (Int, TimingPoint) -> Unit = { _, _ -> },
   onPointDrag: (Int, Int, Int) -> Unit = { _, _, _ -> },
   onLockWithChanges: (List<TimingPoint>) -> Unit = { _ -> },
+  onApplyLoadedMap: (List<TimingPoint>) -> Unit = { _ -> },
   modifier: Modifier = Modifier
 ) {
   val gaugeColors = LocalGaugeColors.current
+  val context = LocalContext.current
+  val preferences = remember { ConnectionPreferences(context) }
+
+  // Dialog visibility state for Save / Load actions
+  val showSaveDialog = remember { mutableStateOf(false) }
+  val showLoadDialog = remember { mutableStateOf(false) }
   
   // Determine if we're loading
   val isLoading = statusMessage?.contains("Reading") == true
@@ -147,7 +157,7 @@ fun TimingScreen(
       .padding(4.dp),
     horizontalAlignment = Alignment.CenterHorizontally
   ) {
-    // Title row with refresh button
+    // Title row with Save / Load / Refresh buttons
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -159,16 +169,101 @@ fun TimingScreen(
         text = "Ignition Timing Curve",
         style = MaterialTheme.typography.headlineSmall,
         color = gaugeColors.labelText,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.weight(1f, fill = false)
       )
-      
-      // Refresh button
-      Button(
-        onClick = onRefresh,
-        enabled = !isLoading
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        Text(if (isLoading) "Reading..." else "🔄 Refresh")
+        // Save current map to catalog (disabled if no map loaded yet)
+        Box(
+          modifier = Modifier
+            .background(
+              color = if (displayMap != null && displayMap.isNotEmpty())
+                gaugeColors.labelText.copy(alpha = 0.15f)
+              else
+                gaugeColors.labelText.copy(alpha = 0.06f),
+              shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+            )
+            .clickable(enabled = displayMap != null && displayMap.isNotEmpty()) {
+              showSaveDialog.value = true
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+          Text(text = "💾", fontSize = 22.sp)
+        }
+
+        // Browse saved maps catalog
+        Box(
+          modifier = Modifier
+            .background(
+              color = gaugeColors.labelText.copy(alpha = 0.15f),
+              shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+            )
+            .clickable { showLoadDialog.value = true }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+          Text(text = "📂", fontSize = 22.sp)
+        }
+
+        // Refresh button (read map from CDI)
+        Button(
+          onClick = onRefresh,
+          enabled = !isLoading
+        ) {
+          Text(if (isLoading) "Reading..." else "🔄")
+        }
       }
+    }
+
+    // --- Dialogs ---------------------------------------------------------------
+    if (showSaveDialog.value) {
+      val mapToSave = displayMap
+      if (mapToSave == null || mapToSave.isEmpty()) {
+        // Guard: shouldn't happen because we disable the button, but just in case.
+        showSaveDialog.value = false
+      } else {
+        SaveTimingMapDialog(
+          initialName = preferences.getLastTimingMapName(),
+          initialNotes = preferences.getLastTimingMapNotes(),
+          onDismiss = { showSaveDialog.value = false },
+          onSave = { name, notes ->
+            showSaveDialog.value = false
+            coroutineScope.launch {
+              val result = TimingMapStorage.save(context, name, notes, mapToSave)
+              if (result != null) {
+                preferences.setLastTimingMapName(name)
+                preferences.setLastTimingMapNotes(notes)
+                Toast.makeText(context, "Saved \"$name\"", Toast.LENGTH_SHORT).show()
+              } else {
+                Toast.makeText(
+                  context,
+                  "Could not save map (check storage permission?)",
+                  Toast.LENGTH_LONG
+                ).show()
+              }
+            }
+          }
+        )
+      }
+    }
+
+    if (showLoadDialog.value) {
+      LoadTimingMapDialog(
+        onDismiss = { showLoadDialog.value = false },
+        onApply = { loaded ->
+          // User confirmed Apply inside the dialog. Push the points to the CDI
+          // (the parent wires this to ConnectionManager.writeTimingMap).
+          onApplyLoadedMap(loaded.points)
+          // Also show the loaded points locally right away
+          editableTimingMap.value = loaded.points
+          hasUnsavedChanges.value = false
+          timingMapHistory.value = emptyList()
+          Toast.makeText(context, "Applied \"${loaded.name}\"", Toast.LENGTH_SHORT).show()
+        }
+      )
     }
 
     // Show loading indicator or content

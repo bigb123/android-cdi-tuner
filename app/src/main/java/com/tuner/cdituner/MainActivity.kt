@@ -20,7 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.tuner.cdituner.ui.theme.CDITunerTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -57,6 +59,34 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  // Storage permission launcher (Android 9 only — needed to write to /Documents).
+  private val storagePermissionLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestMultiplePermissions()
+  ) { /* result ignored; user will retry save if they denied */ }
+
+  /**
+   * Auto-save the timing map we just read from the CDI to a fixed slot so the
+   * user can roll back to "what was on the CDI when we last read it".
+   * Runs in the background; errors are swallowed.
+   */
+  private fun autoSaveMap(map: List<TimingPoint>) {
+    if (map.isEmpty()) return
+    lifecycleScope.launch {
+      TimingMapStorage.save(
+        context = this@MainActivity,
+        name = TimingMapStorage.AUTO_SAVE_NAME,
+        notes = "Automatic backup of the last map read from the CDI.",
+        points = map
+      )
+    }
+  }
+
+  /**
+   * Track the last timing map we auto-saved to avoid saving the exact same
+   * map twice (e.g., across recompositions).
+   */
+  private var lastAutoSavedMap: List<TimingPoint>? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
 
@@ -76,6 +106,21 @@ class MainActivity : ComponentActivity() {
     // Initialize preferences and load battery saver state
     connectionPreferences = ConnectionPreferences(this)
     batterySaverEnabled = connectionPreferences.isBatterySaverEnabled()
+
+    // On Android 9 we need explicit storage permission to save/load maps in
+    // /storage/emulated/0/Documents/. Request it once early so the feature
+    // works without an extra prompt later. On Android 10+ this is a no-op.
+    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+      val needs = arrayOf(
+        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      ).filter {
+        ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+      }
+      if (needs.isNotEmpty()) {
+        storagePermissionLauncher.launch(needs.toTypedArray())
+      }
+    }
 
     // Check if launched by USB attachment
     launchedByUsb = handleIntent(intent)
@@ -165,7 +210,18 @@ class MainActivity : ComponentActivity() {
         connectionManager.readTimingMapIfNeeded()
       }
     }
-    
+
+    // Auto-save every fresh timing map that arrives from the CDI to a
+    // fixed "Last read from CDI" slot. Acts as a safety-net backup so the
+    // user can always recover the original tune.
+    LaunchedEffect(timingMap) {
+      val map = timingMap
+      if (map != null && map.isNotEmpty() && map != lastAutoSavedMap) {
+        lastAutoSavedMap = map
+        autoSaveMap(map)
+      }
+    }
+
     // Log data when recording and new CDI data arrives
     LaunchedEffect(cdiData, speedKmh, isRecording) {
       val data = cdiData // Local copy for smart cast
@@ -323,6 +379,11 @@ class MainActivity : ComponentActivity() {
               onLockWithChanges = { updatedMap ->
                 // Write the updated timing map to CDI when user locks the chart (saves changes)
                 connectionManager.writeTimingMap(updatedMap)
+              },
+              onApplyLoadedMap = { loadedPoints ->
+                // User picked a saved map from the catalog and confirmed
+                // "Apply" — push the whole map to the CDI.
+                connectionManager.writeTimingMap(loadedPoints)
               },
               modifier = Modifier.fillMaxSize()
             )

@@ -15,6 +15,8 @@ class ConnectionPreferences(context: Context) {
     private const val KEY_LAST_BLUETOOTH_ADDRESS = "last_bluetooth_address"
     private const val KEY_LAST_BLUETOOTH_NAME = "last_bluetooth_name"
     private const val KEY_BATTERY_SAVER_ENABLED = "battery_saver_enabled"
+    private const val KEY_LAST_MAP_NAME = "last_timing_map_name"
+    private const val KEY_LAST_MAP_NOTES = "last_timing_map_notes"
   }
 
   private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -83,6 +85,30 @@ class ConnectionPreferences(context: Context) {
   fun isBatterySaverEnabled(): Boolean {
     return prefs.getBoolean(KEY_BATTERY_SAVER_ENABLED, false)
   }
+
+  /**
+   * Save the last-used timing-map name (pre-fill for the Save dialog).
+   */
+  fun setLastTimingMapName(name: String) {
+    prefs.edit().putString(KEY_LAST_MAP_NAME, name).apply()
+  }
+
+  /**
+   * Get the last-used timing-map name. Returns empty string if none.
+   */
+  fun getLastTimingMapName(): String = prefs.getString(KEY_LAST_MAP_NAME, "") ?: ""
+
+  /**
+   * Save the last-used timing-map notes (pre-fill for the Save dialog).
+   */
+  fun setLastTimingMapNotes(notes: String) {
+    prefs.edit().putString(KEY_LAST_MAP_NOTES, notes).apply()
+  }
+
+  /**
+   * Get the last-used timing-map notes. Returns empty string if none.
+   */
+  fun getLastTimingMapNotes(): String = prefs.getString(KEY_LAST_MAP_NOTES, "") ?: ""
 
   /**
    * Clear all saved preferences
